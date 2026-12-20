@@ -66,5 +66,5 @@ tier related --run --passWithNoTests --maxWorkers=1 "$file"
 # Tier 2: the whole suite, for what reaches the file without importing it: the CLI entry points
 # (src/cli/bin.ts, src/conformance/cli.ts) only run as child processes. Only a mutant that survived tier 1
 # pays for this, and it keeps Vitest's own workers: the suite waits on child processes, and on one worker it
-# takes minutes, which mutator's unmutated run of every file would pay too.
+# takes minutes, which mutator's two unmutated runs of every file would pay too.
 tier run

@@ -70,8 +70,15 @@ A mutant is killed only when Vitest reports a failed test or a test file that fa
 report (a broken config, a crash) is a harness error and never a kill: the mutant shows as a survivor, and the gate
 fails where a reviewer can see it.
 
+Before a file's mutants, mutator runs the test command on the unmutated file twice: in the repository root, then in a
+worker. When either run fails it exits 2 ("Baseline failed" or "Worker build failed for <file> before any mutation")
+and the gate fails on that file instead of counting its mutants as killed.
+The worker run covers one worker, before the mutants; a test run that writes no report still passes it, and then every
+mutant shows as a survivor. The gate also fails when mutator cannot scan a changed file or skips it (it passes over
+folders such as `build` and `vendor`).
+
 The budget is sized to the change: the time already spent, plus for each file the rounds its sites need on its
-workers (plus mutator's own unmutated run), times the measured time of the whole suite. It is never below 5 minutes
+workers (plus mutator's two unmutated runs), times the measured time of the whole suite. It is never below 5 minutes
 and never above 30. When it runs out, the check fails cleanly and still reports what finished and what was not
 checked; the job timeout (45 minutes) sits above the largest budget.
 
