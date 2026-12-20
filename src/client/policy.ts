@@ -48,7 +48,7 @@ export interface Grant {
 
 export function grantTools(requested: readonly string[], policy: Policy): Grant {
   const granted = requested.filter((tool) => policy.tools.includes(tool));
-  const refused = requested.filter((tool) => !policy.tools.includes(tool));
+  const refused = requested.filter((name) => !policy.tools.includes(name));
   return { granted, refused };
 }
 
@@ -61,9 +61,9 @@ const RISKY_TOOLS: [tools: string[], reach: string][] = [
 /** One warning per group of granted tools that reaches past the task, for `tether start`. */
 export function policyWarnings(policy: Policy): string[] {
   return RISKY_TOOLS.flatMap(([tools, reach]) => {
-    const granted = tools.filter((tool) => policy.tools.includes(tool));
-    return granted.length > 0
-      ? [`Your policy lets tasks use ${granted.join(", ")}, which ${reach}.`]
+    const allowed = tools.filter((tool) => policy.tools.includes(tool));
+    return allowed.length > 0
+      ? [`Your policy lets tasks use ${allowed.join(", ")}, which ${reach}.`]
       : [];
   });
 }
