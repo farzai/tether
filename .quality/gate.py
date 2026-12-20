@@ -584,10 +584,15 @@ def mutator_args(path: str, wanted: list[int], *extra: str) -> list[str]:
 
 
 def count_sites(path: str, wanted: list[int], root: Path) -> int | str:
-    """Mutation sites on the wanted lines (a scan runs no tests), or "unknown" when the scan does not finish."""
-    code, out, _ = run_limited(mutator_args(path, wanted, "--scan"), root, dict(os.environ), 30)
+    """Mutation sites on the wanted lines (a scan runs no tests), or "unknown" when the scan does not finish.
+
+    A scan that fails, or that skips the file (mutator passes over folders such as build and vendor, with exit 0),
+    raises: read as "no sites", it would pass the file without one mutant."""
+    code, out, err = run_limited(mutator_args(path, wanted, "--scan"), root, dict(os.environ), 30)
     if code is None:
         return "unknown"
+    if code != 0 or not re.search(r"^Scan: ", out, re.MULTILINE):
+        raise RuntimeError(f"mutator did not scan {path} (exit {code}):\n{out[-1500:]}\n{err[-1500:]}")
     return len([line for line in out.splitlines() if re.match(r"\s+\S+:\d+\s", line)])
 
 
@@ -660,15 +665,18 @@ def plan_workers(sites: dict[str, int | str], limit: int) -> dict[str, int]:
     return plan
 
 
+UNMUTATED_RUNS = 2  # mutator's own, per file: one in the repository root, one in a worker before its mutants
+
+
 def mutation_budget(spent: float, sites: dict[str, int | str], plan: dict[str, int], limit: int, mutant_seconds: float) -> float:
     """The whole gate's time budget, sized to the change (engineering standard, "Mutation budget"): the time already
-    spent, plus for each file the rounds its sites need on its workers, plus mutator's own unmutated run of the file,
-    times the measured time of one mutant. Files beyond `limit` queue, so the per-file rounds are spread over the
-    slots. Never below 5 minutes, never above 30."""
+    spent, plus for each file the rounds its sites need on its workers, plus mutator's two unmutated runs (one in the
+    repository root, one in a worker before its mutants), times the measured time of one mutant. Files beyond `limit`
+    queue, so the per-file rounds are spread over the slots. Never below 5 minutes, never above 30."""
     rounds = 0
     for path, workers in plan.items():
         count = sites[path] if isinstance(sites[path], int) else 1
-        rounds += math.ceil(count / workers) + 1  # type: ignore[operator]
+        rounds += math.ceil(count / workers) + UNMUTATED_RUNS  # type: ignore[operator]
     files_at_once = max(1, min(len(plan), limit))
     wanted = spent + math.ceil(rounds / files_at_once) * mutant_seconds
     return max(MUTATION_BUDGET_MIN, min(MUTATION_BUDGET_MAX, wanted))

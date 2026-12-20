@@ -631,7 +631,7 @@ class DryerRun(InRepo):
         self.assertFalse((self.repo / ".metrics").exists())
 
 
-SLOW = 'case "$*" in *--scan*) echo "  src/x.ts:1 a -> b";; *) sleep 30;; esac\n'
+SLOW = 'case "$*" in *--scan*) echo "Scan: 1 mutation sites"; echo "  src/x.ts:1 a -> b";; *) sleep 30;; esac\n'
 
 
 class MutationBudget(InRepo):
@@ -665,14 +665,14 @@ class MutationBudget(InRepo):
         self.assertLess(time.monotonic() - start, 10)
 
     def test_a_finished_run_inside_the_budget_reports_survivors(self) -> None:
-        body = 'case "$*" in *--scan*) echo "  src/a.ts:1 > -> >=";; *) echo "SURVIVED  src/a.ts:1 > -> >="; exit 3;; esac\n'
+        body = 'case "$*" in *--scan*) echo "Scan: 1 mutation sites"; echo "  src/a.ts:1 > -> >=";; *) echo "SURVIVED  src/a.ts:1 > -> >="; exit 3;; esac\n'
         ok, lines = self.check(body, {"src/a.ts": [(1, 1)]}, 60.0)
         self.assertFalse(ok)
         self.assertIn("survivor src/a.ts:1", "\n".join(lines))
 
     def test_a_mutator_failure_on_one_file_still_reports_the_others(self) -> None:
         body = (
-            'case "$*" in *--scan*) echo "  $1:1 a -> b"; exit 0;; esac\n'
+            'case "$*" in *--scan*) echo "Scan: 1 mutation sites"; echo "  $1:1 a -> b"; exit 0;; esac\n'
             'case "$1" in *a.ts) echo "KILLED  $1:1 a -> b"; exit 0;; *) echo boom; exit 2;; esac\n'
         )
         ok, lines = self.check(body, {"src/a.ts": [(1, 1)], "src/b.ts": [(1, 1)]}, 60.0, workers=2)
@@ -681,10 +681,27 @@ class MutationBudget(InRepo):
         self.assertIn("1 mutant(s) killed", text)
         self.assertIn("mutator failed on src/b.ts (exit 2)", text)
 
+    def scan(self, body: str) -> int | str:
+        bin_dir = self.stub_mutator(body)
+        with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"}):
+            return gate.count_sites("src/build/a.ts", [1], self.repo)
+
+    def test_a_scan_without_sites_counts_zero(self) -> None:
+        self.assertEqual(self.scan('echo "Scan: 0 mutation sites in src/build/a.ts"\n'), 0)
+
+    def test_a_scan_that_breaks_is_not_a_file_without_sites(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, r"src/build/a\.ts \(exit 1\)[\s\S]*boom"):
+            self.scan('echo "Scan: 0 mutation sites in src/build/a.ts"; echo boom >&2; exit 1\n')
+
+    def test_a_file_mutator_skips_is_not_a_file_without_sites(self) -> None:
+        # mutator skips folders such as build and vendor at any depth, says so, and exits 0.
+        with self.assertRaisesRegex(RuntimeError, "No source files to mutate"):
+            self.scan('echo "No source files to mutate."\n')
+
     def test_the_file_reaches_the_test_command_through_the_environment_only(self) -> None:
         record = self.repo / "record.txt"
         body = (
-            'case "$*" in *--scan*) echo "  x:1 a -> b"; exit 0;; esac\n'
+            'case "$*" in *--scan*) echo "Scan: 1 mutation sites"; echo "  x:1 a -> b"; exit 0;; esac\n'
             f'echo "$*" > "{record}"; echo "env=$MUTANT_FILE real=${{TETHER_REAL_SERVICE:-unset}} keychain=${{TETHER_KEYCHAIN:-unset}}" >> "{record}"\n'
         )
         with mock.patch.dict(os.environ, {"TETHER_REAL_SERVICE": "1", "TETHER_KEYCHAIN": "on"}):
@@ -703,7 +720,7 @@ class MutationBudget(InRepo):
         counts = self.repo / "counts.txt"
         running.mkdir()
         body = (
-            'case "$*" in *--scan*) echo "  $1:1 a -> b"; exit 0;; esac\n'
+            'case "$*" in *--scan*) echo "Scan: 1 mutation sites"; echo "  $1:1 a -> b"; exit 0;; esac\n'
             f'touch "{running}/$$"; ls "{running}" | wc -l >> "{counts}"; sleep 1; rm "{running}/$$"\n'
         )
         self.check(body, {f"src/f{i}.ts": [(1, 1)] for i in range(6)}, 120.0, workers=2)
@@ -722,19 +739,19 @@ class BudgetSizing(unittest.TestCase):
         self.assertEqual(gate.mutation_budget(60.0, {"a": 2}, {"a": 2}, 2, 30.0), 300.0)
 
     def test_the_budget_grows_with_the_rounds_the_sites_need(self) -> None:
-        # 20 sites on 2 workers: 10 rounds plus mutator's unmutated run, 11 x 40 s, after 100 s already spent.
-        self.assertEqual(gate.mutation_budget(100.0, {"a": 20}, {"a": 2}, 2, 40.0), 540.0)
+        # 20 sites on 2 workers: 10 rounds plus mutator's two unmutated runs (root, worker), 12 x 40 s, after 100 s already spent.
+        self.assertEqual(gate.mutation_budget(100.0, {"a": 20}, {"a": 2}, 2, 40.0), 580.0)
 
     def test_files_beyond_the_slots_queue(self) -> None:
-        # Three files of 1 site on 1 worker each, 2 slots: 6 rounds over 2 slots is 3, 3 x 100 s.
-        self.assertEqual(gate.mutation_budget(0.0, {"a": 1, "b": 1, "c": 1}, {"a": 1, "b": 1, "c": 1}, 2, 100.0), 300.0)
-        self.assertEqual(gate.mutation_budget(0.0, {"a": 1, "b": 1, "c": 1}, {"a": 1, "b": 1, "c": 1}, 2, 150.0), 450.0)
+        # Three files of 1 site on 1 worker each, 2 slots: 9 rounds over 2 slots is 5, 5 x 100 s.
+        self.assertEqual(gate.mutation_budget(0.0, {"a": 1, "b": 1, "c": 1}, {"a": 1, "b": 1, "c": 1}, 2, 100.0), 500.0)
+        self.assertEqual(gate.mutation_budget(0.0, {"a": 1, "b": 1, "c": 1}, {"a": 1, "b": 1, "c": 1}, 2, 150.0), 750.0)
 
     def test_the_budget_never_passes_thirty_minutes(self) -> None:
         self.assertEqual(gate.mutation_budget(0.0, {"a": 500}, {"a": 2}, 2, 96.0), 1800.0)
 
     def test_a_scan_that_did_not_finish_counts_as_one_site(self) -> None:
-        self.assertEqual(gate.mutation_budget(0.0, {"a": "unknown"}, {"a": 1}, 1, 200.0), 400.0)
+        self.assertEqual(gate.mutation_budget(0.0, {"a": "unknown"}, {"a": 1}, 1, 200.0), 600.0)
 
 
 class Workers(unittest.TestCase):
